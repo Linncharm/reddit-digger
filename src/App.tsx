@@ -44,11 +44,8 @@ function App() {
 
       const posts = await client.getPosts(fetchOptions);
 
-      // 根据时间过滤（最近半年）
-      const filteredPosts = client.filterPostsByTime(posts, 6);
-
-      // 按 score 排序
-      const sortedPosts = filteredPosts.sort((a, b) => b.score - a.score);
+      // 按 score 排序（如果是 top 排序，Reddit API 已经排序了，但这里确保一致性）
+      const sortedPosts = posts.sort((a, b) => b.score - a.score);
 
       // 取前 N 个
       const topPosts = sortedPosts.slice(0, postLimit);
@@ -163,7 +160,7 @@ function App() {
               <option value="month">最近一个月</option>
               <option value="year">最近一年</option>
             </select>
-            <small>注意：会进一步筛选最近半年内的帖子</small>
+            <small>仅在排序方式为"Top"时生效</small>
           </div>
 
           <div className="form-group">
