@@ -1,106 +1,56 @@
 import { useState } from 'react';
-import { createRedditClient } from '@/api/redditClient';
-import type { ExportData, FetchOptions, ExportOptions } from '@/types/reddit';
-import { exportToCSV, formatDate } from '@/utils/csvExport';
+import { createBackendClient } from '@/api/backendClient';
+import type { FetchPostsRequest } from '@/api/backendClient';
 import './App.css';
 
 function App() {
   const [subreddit, setSubreddit] = useState('Fengshui');
   const [postLimit, setPostLimit] = useState(100);
-  const [timeFilter, setTimeFilter] = useState<'month' | 'year'>('month');
+  const [timeFilter, setTimeFilter] = useState<'month' | 'year' | 'all'>('year');
   const [sortBy, setSortBy] = useState<'hot' | 'top'>('hot');
   const [topCommentsCount, setTopCommentsCount] = useState(5);
   const [isLoading, setIsLoading] = useState(false);
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
 
-  const exportOptions: ExportOptions = {
-    includeTitle: true,
-    includeContent: true,
-    includeImages: true,
-    includeVotes: true,
-    includeComments: true,
-    topCommentsCount,
-  };
-
   const handleFetch = async () => {
     setIsLoading(true);
-    setProgress('正在初始化...');
+    setProgress('正在连接后端服务...');
     setError('');
 
     try {
-      // 创建 Reddit 客户端
-      const client = createRedditClient();
+      const client = createBackendClient();
 
-      setProgress('正在获取帖子列表...');
-
-      // 获取帖子
-      const fetchOptions: FetchOptions = {
-        subreddit,
-        limit: postLimit,
-        timeFilter: timeFilter === 'month' ? 'month' : 'year',
-        sortBy,
-      };
-
-      const posts = await client.getPosts(fetchOptions);
-
-      // 按 score 排序（如果是 top 排序，Reddit API 已经排序了，但这里确保一致性）
-      const sortedPosts = posts.sort((a, b) => b.score - a.score);
-
-      // 取前 N 个
-      const topPosts = sortedPosts.slice(0, postLimit);
-
-      setProgress(`找到 ${topPosts.length} 个帖子，正在获取评论...`);
-
-      // 获取每个帖子的评论
-      const exportData: ExportData[] = [];
-
-      for (let i = 0; i < topPosts.length; i++) {
-        const post = topPosts[i];
-        setProgress(`处理帖子 ${i + 1}/${topPosts.length}: ${post.title.slice(0, 50)}...`);
-
-        // 获取评论
-        const comments = await client.getComments(
-          subreddit,
-          post.id,
-          topCommentsCount
-        );
-
-        // 提取帖子图片
-        const postImages = client.extractPostImages(post);
-
-        // 处理评论数据
-        const topComments = comments.map((comment) => ({
-          author: comment.author,
-          content: comment.body,
-          score: comment.score,
-          images: client.extractCommentImages(comment),
-        }));
-
-        exportData.push({
-          title: post.title,
-          content: post.selftext || '',
-          images: postImages,
-          voteCount: post.score,
-          commentCount: post.num_comments,
-          topComments,
-          postUrl: `https://reddit.com${post.permalink}`,
-          createdAt: formatDate(post.created_utc),
-        });
-
-        // 添加延迟避免请求过快
-        if (i < topPosts.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        }
+      // 检查后端服务是否可用
+      const isHealthy = await client.healthCheck();
+      if (!isHealthy) {
+        throw new Error('后端服务未启动，请先运行 Python 后端服务');
       }
 
-      setProgress('正在生成 CSV 文件...');
+      setProgress('正在获取数据...');
 
-      // 导出 CSV
-      const filename = `reddit_${subreddit}_${new Date().toISOString().split('T')[0]}.csv`;
-      exportToCSV(exportData, filename);
+      // 构建请求参数
+      const request: FetchPostsRequest = {
+        subreddit,
+        sort_by: sortBy,
+        time_filter: timeFilter,
+        post_limit: postLimit,
+        comment_limit: topCommentsCount,
+      };
 
-      setProgress(`✓ 成功导出 ${exportData.length} 条数据到 ${filename}`);
+      // 调用后端 API 导出 CSV
+      const result = await client.exportCSV(request);
+
+      if (!result.success) {
+        throw new Error(result.error || '导出失败');
+      }
+
+      setProgress(`成功获取 ${result.csv_content.split('\n').length - 1} 条数据，正在下载...`);
+
+      // 下载 CSV 文件
+      downloadCSV(result.csv_content, result.filename);
+
+      setProgress(`✓ 成功导出数据到 ${result.filename}`);
 
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : '未知错误';
@@ -110,6 +60,23 @@ function App() {
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const downloadCSV = (content: string, filename: string) => {
+    // 添加 BOM 以支持中文
+    const BOM = '\uFEFF';
+    const blob = new Blob([BOM + content], { type: 'text/csv;charset=utf-8;' });
+
+    // 创建下载链接
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    link.setAttribute('href', url);
+    link.setAttribute('download', filename);
+    link.style.visibility = 'hidden';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -144,8 +111,8 @@ function App() {
               onChange={(e) => setSortBy(e.target.value as 'hot' | 'top')}
               disabled={isLoading}
             >
-              <option value="hot">Hot（热门）</option>
-              <option value="top">Top（最高赞）</option>
+              <option value="hot">Hot（当前热门）</option>
+              <option value="top">Top（历史最高赞）</option>
             </select>
           </div>
 
@@ -154,13 +121,14 @@ function App() {
             <select
               id="timeFilter"
               value={timeFilter}
-              onChange={(e) => setTimeFilter(e.target.value as 'month' | 'year')}
+              onChange={(e) => setTimeFilter(e.target.value as 'month' | 'year' | 'all')}
               disabled={isLoading}
             >
               <option value="month">最近一个月</option>
               <option value="year">最近一年</option>
+              <option value="all">所有时间</option>
             </select>
-            <small>仅在排序方式为"Top"时生效</small>
+            <small>仅在排序方式为 "Top" 时生效</small>
           </div>
 
           <div className="form-group">
@@ -212,7 +180,12 @@ function App() {
             <h3>错误</h3>
             <p>{error}</p>
             <small>
-              如果提示 API 密钥错误，请检查 .env 文件配置。
+              如果提示后端服务未启动，请确保已运行：
+              <br />
+              <code>cd backend && python app.py</code>
+              <br />
+              <br />
+              如果提示 API 密钥错误，请检查 backend/.env 文件配置。
               <br />
               参考 README.md 获取 Reddit API 密钥的详细步骤。
             </small>
@@ -222,6 +195,7 @@ function App() {
         <div className="info-section">
           <h3>使用说明</h3>
           <ol>
+            <li>确保 Python 后端服务已启动（在 backend 目录运行 <code>python app.py</code>）</li>
             <li>输入要调研的 Subreddit 名称（如 Fengshui）</li>
             <li>选择排序方式和时间范围</li>
             <li>设置要获取的帖子数量和评论数量</li>
@@ -236,6 +210,12 @@ function App() {
             <li>评论数量</li>
             <li>前 N 条最高赞评论（包括作者、内容、点赞数、图片）</li>
             <li>帖子链接和发布时间</li>
+          </ul>
+
+          <h3>技术栈</h3>
+          <ul>
+            <li><strong>后端</strong>: Python + PRAW (官方推荐的 Reddit API 库) + Flask</li>
+            <li><strong>前端</strong>: React + TypeScript + Vite</li>
           </ul>
         </div>
       </div>
